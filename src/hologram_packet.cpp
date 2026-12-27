@@ -12,9 +12,9 @@ constexpr std::uint32_t EntityDataName = 4;
 constexpr std::uint32_t EntityDataWidth = 53;
 constexpr std::uint32_t EntityDataHeight = 54;
 constexpr std::uint32_t EntityDataAlwaysShowNameTag = 81;
-constexpr std::uint32_t EntityDataTypeByte = 0;
-constexpr std::uint32_t EntityDataTypeFloat = 3;
-constexpr std::uint32_t EntityDataTypeString = 4;
+constexpr std::uint8_t EntityDataTypeByte = 0;
+constexpr std::uint8_t EntityDataTypeFloat = 3;
+constexpr std::uint8_t EntityDataTypeString = 4;
 constexpr float HologramScale = 0.01F;
 
 void appendVarUint(std::string &payload, std::uint64_t value) {
@@ -40,9 +40,15 @@ void appendString(std::string &payload, const std::string_view value) {
     payload.append(value);
 }
 
-void appendFloatMetadata(std::string &payload, const std::uint32_t key, const float value) {
+void appendMetadataHeader(std::string &payload, const std::uint32_t key, const std::uint8_t type) {
     appendVarUint(payload, key);
-    appendVarUint(payload, EntityDataTypeFloat);
+    // Protocol 2259 encodes both the DataItemEntry variant and its payload's DataItemType.
+    appendVarUint(payload, type);
+    payload.push_back(static_cast<char>(type));
+}
+
+void appendFloatMetadata(std::string &payload, const std::uint32_t key, const float value) {
+    appendMetadataHeader(payload, key, EntityDataTypeFloat);
     appendFloat(payload, value);
 }
 
@@ -57,15 +63,13 @@ std::string hologramAppearancePacket(const std::uint64_t runtime_id,
     // Entity metadata map.
     appendVarUint(payload, name_tag ? 5 : 4);
     if (name_tag) {
-        appendVarUint(payload, EntityDataName);
-        appendVarUint(payload, EntityDataTypeString);
+        appendMetadataHeader(payload, EntityDataName, EntityDataTypeString);
         appendString(payload, *name_tag);
     }
     appendFloatMetadata(payload, EntityDataScale, HologramScale);
     appendFloatMetadata(payload, EntityDataWidth, 0.0F);
     appendFloatMetadata(payload, EntityDataHeight, 0.0F);
-    appendVarUint(payload, EntityDataAlwaysShowNameTag);
-    appendVarUint(payload, EntityDataTypeByte);
+    appendMetadataHeader(payload, EntityDataAlwaysShowNameTag, EntityDataTypeByte);
     payload.push_back(1);
 
     // Empty integer/float entity-property lists followed by server tick 0.

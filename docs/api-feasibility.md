@@ -1,8 +1,9 @@
-# Endstone v0.11.6 feasibility
+# Endstone v0.11.18 feasibility
 
-This implementation is pinned to the latest verified stable release, Endstone v0.11.6 (published 2026-07-10).
+The default SDK is Endstone v0.11.18 for BDS 1.26.71 (protocol 2259). The C++ SDK and Python test plugin use API version 0.11.
+The public CMake target `endstone::endstone` supplies the libc++ flags and expected-lite configuration. The UMoney gateway uses pybind11 3.0.1 and links the Python embedding library. Use the same Python minor version at build time and runtime, starting with Python 3.11.
 
-| Requirement | Endstone v0.11.6 API | Implementation |
+| Requirement | Endstone v0.11.18 API | Implementation |
 | --- | --- | --- |
 | Right-click a block | `PlayerInteractEvent` and `Action::RightClickBlock` | Public API |
 | Right-click an actor | `PlayerInteractActorEvent` | Public API |
@@ -22,11 +23,13 @@ Bedrock exposes buttons and text inputs in separate native form types and does n
 
 Vanilla Bedrock armor stands include normal physics and gravity. The plugin therefore places block labels directly on the target's top surface and does not teleport them during price refreshes. It also checks `Dimension::getLoadedChunks()` before spawning, waits 20 ticks for persisted actors to return, and reconciles duplicate tagged actors after `ChunkLoadEvent`. Because a raw metadata update is ignored when a reconnecting Bedrock client has not received that actor's `AddActor` packet, labels in chunks that were already loaded when the player joined are recreated once after spawn or the first chunk crossing; the replacement waits five ticks after removal and then retries appearance metadata. Newly loaded chunks use their normal `AddActor` flow without an unnecessary recreation. This avoids the former one-second vertical jump, the unloaded-chunk duplicate race, and missing labels after reconnect.
 
-Item-frame contents are the one API gap in v0.11.6. Bedrock Dedicated Server stores a `structure save ... disk` result under a `structuretemplate_<namespace:name>` key in the world's LevelDB, rather than as a standalone `.mcstructure` file. The capture therefore runs asynchronously so LevelDB can flush the write without blocking the server thread. A second exchanger click while capture is pending cancels it. If the frame's `Item` tag is absent, the market item is `minecraft:frame`.
+Since Endstone 0.11.13, `Level::getActors()` includes players. Exchange excludes players before looking up market tags, updating labels or removing duplicate actors. The [protocol 2259 DataItemEntry format](https://mojang.github.io/bedrock-protocol-docs/1.26.70/types/data-item-entry/) encodes a variant selector and a separate one-byte payload type for each metadata value. The packet tests cover the full payload with and without a localized label.
 
-Primary references:
+Item-frame contents still require a structure capture. Bedrock Dedicated Server stores a `structure save ... disk` result under a `structuretemplate_<namespace:name>` key in the world's LevelDB. The capture runs asynchronously so LevelDB can flush the write without blocking the server thread. A second exchanger click while capture is pending cancels it. If the frame's `Item` tag is absent, the market item is `minecraft:frame`.
 
-- [Endstone v0.11.6 release](https://github.com/EndstoneMC/endstone/releases/tag/v0.11.6)
+## Primary references
+
+- [Endstone v0.11.18 release](https://github.com/EndstoneMC/endstone/releases/tag/v0.11.18)
 - [C++ PlayerInteractEvent](https://endstone.dev/latest/reference/cpp/classendstone_1_1PlayerInteractEvent/)
 - [C++ PlayerInteractActorEvent](https://endstone.dev/latest/reference/cpp/classendstone_1_1PlayerInteractActorEvent/)
 - [C++ Actor API](https://endstone.dev/latest/reference/cpp/classendstone_1_1Actor/)

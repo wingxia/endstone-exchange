@@ -1,5 +1,6 @@
 #include "endstone_exchange/config.hpp"
 #include "endstone_exchange/database.hpp"
+#include "endstone_exchange/bulk_sell.hpp"
 #include "endstone_exchange/exchange_service.hpp"
 #include "endstone_exchange/hologram_packet.hpp"
 #include "endstone_exchange/inventory_escrow.hpp"
@@ -15,7 +16,6 @@
 #include <algorithm>
 #include <array>
 #include <barrier>
-#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -117,6 +117,8 @@ void testConfig() {
     require(config.market.frame_capture_delay_ticks == 80, "item-frame capture delay");
     require(config.economy.provider == "internal" && config.economy.umoney_plugin == "umoney",
             "direct economy defaults");
+    require(!config.protection.enabled && !config.protection.contains("Overworld", 0, 0, 0),
+            "protection must stay disabled in the generated template");
     config.economy.provider = "umoney";
     config.market.initial_balance_cents = 0;
     config.validate();
@@ -128,8 +130,79 @@ void testConfig() {
         rejected_umoney_mint = true;
     }
     require(rejected_umoney_mint, "UMoney mode must reject minted initial balances");
+
+    const auto protected_path =
+        std::filesystem::temp_directory_path() / "endstone-exchange-protection-config-test.toml";
+    {
+        std::ofstream output(protected_path, std::ios::trunc);
+        output << R"config([protection]
+enabled = true
+dimension = "overworld"
+point1_x = 12
+point1_y = 80
+point1_z = 4
+point2_x = -2
+point2_y = 60
+point2_z = -8
+)config";
+    }
+    const auto protected_config = exchange::Config::load(protected_path);
+    require(protected_config.protection.contains("Overworld", -2, 60, -8) &&
+                protected_config.protection.contains("OVERWORLD", 12, 80, 4) &&
+                protected_config.protection.contains("overworld", 0, 70, 0),
+            "protection must normalize reversed points and include every boundary");
+    require(!protected_config.protection.contains("Nether", 0, 70, 0) &&
+                !protected_config.protection.contains("Overworld", 13, 70, 0) &&
+                !protected_config.protection.contains("Overworld", 0, 81, 0),
+            "protection must reject other dimensions and coordinates outside the cuboid");
+
+    const auto incomplete_path =
+        std::filesystem::temp_directory_path() / "endstone-exchange-incomplete-protection-test.toml";
+    {
+        std::ofstream output(incomplete_path, std::ios::trunc);
+        output << "[protection]\nenabled = true\ndimension = \"Overworld\"\npoint1_x = 1\n";
+    }
+    bool rejected_incomplete_protection = false;
+    try {
+        static_cast<void>(exchange::Config::load(incomplete_path));
+    } catch (const std::exception &) {
+        rejected_incomplete_protection = true;
+    }
+    require(rejected_incomplete_protection, "enabled protection must require both complete points");
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
+    std::filesystem::remove(protected_path, ignored);
+    std::filesystem::remove(incomplete_path, ignored);
+}
+
+void testBulkSellPlan() {
+    require(exchange::isBulkSellTerminal("minecraft:command_block") &&
+                exchange::isBulkSellTerminal("minecraft:chain_command_block") &&
+                exchange::isBulkSellTerminal("minecraft:repeating_command_block"),
+            "every command-block variant must open bulk sell");
+    require(!exchange::isBulkSellTerminal("minecraft:stone") &&
+                !exchange::isBulkSellTerminal("minecraft:command_block_minecart"),
+            "unrelated blocks must not open bulk sell");
+    require(exchange::BulkSellListingPriceCents == 100, "bulk-sell remainder price must be exactly 1u");
+
+    const auto plan = exchange::makeBulkSellPlan(
+        {{9, 42, 1'300}, {3, 42, 1'300}, {8, 43, 201}, {7, 44, 0}}, 640);
+    require(plan.item_kinds == 2 && plan.total_quantity == 1'501 && plan.batches.size() == 4,
+            "bulk-sell planning must deduplicate shared books and preserve every item");
+    require(plan.batches[0].market_id == 3 && plan.batches[0].quantity == 640 &&
+                plan.batches[1].market_id == 3 && plan.batches[1].quantity == 640 &&
+                plan.batches[2].market_id == 3 && plan.batches[2].quantity == 20 &&
+                plan.batches[3].market_id == 8 && plan.batches[3].quantity == 201,
+            "bulk-sell planning must choose the stable market and split only at the order limit");
+
+    bool rejected_inconsistent_shared_book = false;
+    try {
+        static_cast<void>(exchange::makeBulkSellPlan({{1, 10, 4}, {2, 10, 5}}, 640));
+    } catch (const std::exception &) {
+        rejected_inconsistent_shared_book = true;
+    }
+    require(rejected_inconsistent_shared_book,
+            "shared markets must not silently disagree about the sellable inventory quantity");
 }
 
 void testUmoneyRecoveryDecision() {
@@ -364,70 +437,23 @@ void testInteractionGate() {
     require(gate.accept("player", start + 751ms), "clearing plugin state must release the gate");
 }
 
-std::uint64_t readVarUint(const std::string_view payload, std::size_t &offset) {
-    std::uint64_t value = 0;
-    unsigned shift = 0;
-    while (offset < payload.size() && shift < 64) {
-        const auto byte = static_cast<std::uint8_t>(payload[offset++]);
-        value |= static_cast<std::uint64_t>(byte & 0x7fU) << shift;
-        if ((byte & 0x80U) == 0) {
-            return value;
-        }
-        shift += 7;
-    }
-    throw std::runtime_error("invalid test varuint");
-}
-
-float readLittleFloat(const std::string_view payload, std::size_t &offset) {
-    if (payload.size() - offset < sizeof(std::uint32_t)) {
-        throw std::runtime_error("truncated test float");
-    }
-    std::uint32_t bits = 0;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        bits |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(payload[offset++])) << shift;
-    }
-    return std::bit_cast<float>(bits);
-}
-
-std::string readProtocolString(const std::string_view payload, std::size_t &offset) {
-    const auto size = readVarUint(payload, offset);
-    if (size > payload.size() - offset) {
-        throw std::runtime_error("truncated test string");
-    }
-    auto result = std::string(payload.substr(offset, static_cast<std::size_t>(size)));
-    offset += static_cast<std::size_t>(size);
-    return result;
-}
-
 void testHologramAppearancePacket() {
-    const auto payload = exchange::hologramAppearancePacket(300);
-    std::size_t offset = 0;
-    require(readVarUint(payload, offset) == 300, "hologram packet runtime id");
-    require(readVarUint(payload, offset) == 4, "hologram packet metadata count");
+    using namespace std::string_literals;
+    // SetActorData, protocol 2259. Each entry starts with key, variant and payload type.
+    const auto appearance =
+        "\x26\x03\x03\x0a\xd7\x23\x3c"  // scale 0.01f
+        "\x35\x03\x03\x00\x00\x00\x00"  // zero width
+        "\x36\x03\x03\x00\x00\x00\x00"  // zero height
+        "\x51\x00\x00\x01"              // always show name
+        "\x00\x00\x00"s;                // no properties, tick 0
+    require(exchange::SetActorDataPacketId == 39, "SetActorData packet id");
+    require(exchange::hologramAppearancePacket(300) == "\xac\x02\x04"s + appearance,
+            "protocol 2259 appearance without a name override");
 
-    require(readVarUint(payload, offset) == 38 && readVarUint(payload, offset) == 3,
-            "hologram packet scale metadata header");
-    require(readLittleFloat(payload, offset) == 0.01F, "hologram actor must be client-side tiny");
-    require(readVarUint(payload, offset) == 53 && readVarUint(payload, offset) == 3 &&
-                readLittleFloat(payload, offset) == 0.0F,
-            "hologram packet zero width");
-    require(readVarUint(payload, offset) == 54 && readVarUint(payload, offset) == 3 &&
-                readLittleFloat(payload, offset) == 0.0F,
-            "hologram packet zero height");
-    require(readVarUint(payload, offset) == 81 && readVarUint(payload, offset) == 0 &&
-                static_cast<std::uint8_t>(payload.at(offset++)) == 1,
-            "hologram packet always-visible nametag");
-    require(readVarUint(payload, offset) == 0 && readVarUint(payload, offset) == 0 &&
-                readVarUint(payload, offset) == 0 && offset == payload.size(),
-            "hologram packet empty properties and tick");
-
-    const auto localized_payload = exchange::hologramAppearancePacket(301, "§aBuying 10u x 5§r");
-    offset = 0;
-    require(readVarUint(localized_payload, offset) == 301 && readVarUint(localized_payload, offset) == 5,
-            "localized hologram packet metadata count");
-    require(readVarUint(localized_payload, offset) == 4 && readVarUint(localized_payload, offset) == 4 &&
-                readProtocolString(localized_payload, offset) == "§aBuying 10u x 5§r",
-            "localized hologram packet must override the name for one client");
+    const auto name = "§a交易"s;
+    require(exchange::hologramAppearancePacket(301, name) ==
+                "\xad\x02\x05\x04\x04\x04\x09"s + name + appearance,
+            "localized name tag uses the UTF-8 byte length and preserves subsequent metadata");
 }
 
 void testMarketDisplay() {
@@ -1290,6 +1316,29 @@ void testDatabaseIntegration() {
                 service.orderBook(distinct_nbt_market.id, 5).bids.empty(),
             "same item type with different NBT must remain an isolated product book");
 
+    auto bulk_market = distinct_nbt_market;
+    bulk_market.id = 0;
+    bulk_market.book_id = 0;
+    bulk_market.target_key = "block|overworld|5|64|0";
+    bulk_market.block_x = 5;
+    bulk_market.item = {"minecraft:iron_ingot", 0, {}, "Iron Ingot"};
+    bulk_market = service.activateMarket(bulk_market);
+    static_cast<void>(service.placeOrder(
+        {bulk_market.id, std::string(Charlie), "Charlie", exchange::Side::Buy,
+         exchange::OrderType::Limit, 350, 2}));
+    const auto bulk_sale = service.placeOrder(
+        {bulk_market.id, std::string(Bob), "Bob", exchange::Side::Sell,
+         exchange::OrderType::Limit, exchange::BulkSellListingPriceCents, 5});
+    require(bulk_sale.filled_quantity == 2 && bulk_sale.open_quantity == 3 &&
+                bulk_sale.gross_cents == 700,
+            "a 1u bulk-sell limit must consume the highest bids and list only the unmatched remainder");
+    const auto bulk_book = service.orderBook(bulk_market.id, 5);
+    require(bulk_book.bids.empty() && bulk_book.asks.size() == 1 &&
+                bulk_book.asks.front().price_cents == exchange::BulkSellListingPriceCents &&
+                bulk_book.asks.front().quantity == 3,
+            "bulk-sell remainder must rest on the book at exactly 1u");
+    service.cancelOrder(bulk_sale.order_id, Bob);
+
     const auto excess_escrow = service.prepareSellEscrow(
         {replacement.id, std::string(Bob), "Bob", exchange::Side::Sell, exchange::OrderType::Limit, 250, 1});
     service.markSellEscrowTagged(excess_escrow.id, 2, 1);
@@ -1465,6 +1514,7 @@ int main() {
         testNbtCodec();
         testDeliveryMarkerCleanup();
         testConfig();
+        testBulkSellPlan();
         testUmoneyRecoveryDecision();
         testTradeFormFlow();
         testLocalization();
