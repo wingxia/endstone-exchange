@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Endstone LLVM toolchain
-        uses: EndstoneMC/endstone/.github/actions/setup-clang@v0.11.7
+        uses: EndstoneMC/endstone/.github/actions/setup-clang@v0.11.18
         with:
           llvm-version: "20"
 
@@ -44,7 +44,11 @@ jobs:
           sudo apt-get install --yes cmake ninja-build pkg-config libmariadb-dev python3-dev
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DEXCHANGE_BUILD_TESTS=ON
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DEXCHANGE_BUILD_TESTS=ON \
+            -DEXCHANGE_BUILD_E2E_DRIVER=${{ github.ref_type == 'tag' && 'OFF' || 'ON' }}
 
       - name: Build
         run: cmake --build build --parallel 2

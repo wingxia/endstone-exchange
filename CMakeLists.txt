@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(endstone_exchange VERSION 1.10.0 LANGUAGES CXX)
+project(endstone_exchange VERSION 1.10.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(ENDSTONE_VERSION "0.11.7" CACHE STRING "Exact Endstone release to target")
+set(ENDSTONE_VERSION "0.11.18" CACHE STRING "Exact Endstone release to target")
 option(EXCHANGE_BUILD_TESTS "Build the exchange test executable" ON)
 option(EXCHANGE_BUILD_E2E_DRIVER "Build the isolated Endstone event E2E driver" OFF)
 
@@ -19,6 +19,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(endstone)
 
+# UMoney runs in Endstone's Python interpreter. Link against the same Python ABI.
+find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Embed)
 set(PYBIND11_FINDPYTHON ON)
 FetchContent_Declare(
     pybind11

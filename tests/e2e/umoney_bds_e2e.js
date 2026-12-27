@@ -2,14 +2,15 @@
 
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
-const bedrock = require('bedrock-protocol')
+const { createVanillaClient } = require('bedrock-protocol/tools/vanillaClient')
 
 const host = process.env.E2E_HOST || '127.0.0.1'
 const port = Number(process.env.E2E_PORT || 19141)
 const username = process.env.E2E_USERNAME || 'UmoneyE2E'
-const version = process.env.E2E_VERSION || '1.26.40'
+// minecraft-data names BDS 1.26.71's protocol (2259) after 1.26.70.
+const version = process.env.E2E_VERSION || '1.26.70'
 const commandDelay = Number(process.env.E2E_COMMAND_DELAY_MS || 2500)
-const commandVersion = process.env.E2E_COMMAND_VERSION ?? ''
+const commandVersion = process.env.E2E_COMMAND_VERSION ?? 'Latest'
 const packetMode = process.env.E2E_PACKET_MODE || 'command_request'
 const dispatchMode = process.env.E2E_DISPATCH_MODE || 'console_driver'
 const screenSession = process.env.E2E_SCREEN_SESSION || ''
@@ -47,7 +48,8 @@ const json = value => JSON.stringify(value, (_key, item) => {
   return item
 })
 
-const client = bedrock.createClient({
+// The isolated server uses NetherNet HTTP signalling on its configured port.
+const client = createVanillaClient({
   host,
   port,
   username,
@@ -65,6 +67,7 @@ let failed = false
 let commandOutputs = 0
 let textPackets = 0
 let formPackets = 0
+let hologramPackets = 0
 let ignoredProtocolErrors = 0
 let ranAllCommands = false
 let playerEntityId = 0n
@@ -138,8 +141,8 @@ const sendCommand = command => {
   client.write('command_request', {
     command,
     origin: {
-      type: 'player',
-      uuid: process.env.E2E_COMMAND_UUID || client.profile.uuid || crypto.randomUUID(),
+      type: 'Player',
+      uuid: process.env.E2E_COMMAND_UUID || crypto.randomUUID(),
       request_id: '',
       player_entity_id: process.env.E2E_COMMAND_ENTITY_ID === 'runtime'
         ? (client.entityId || 0n)
@@ -150,6 +153,24 @@ const sendCommand = command => {
   })
 }
 
+client.on('network_stack_latency', packet => {
+  if (packet.needs_response) {
+    client.queue('network_stack_latency', { timestamp: packet.timestamp, needs_response: false })
+  }
+})
+
+const acceptResourcePacks = () => client.write('resource_pack_client_response', {
+  response_status: 'completed',
+  response_status_name: 'resourcepackstackfinished',
+  resourcepackids: []
+})
+client.once('resource_packs_info', () => {
+  acceptResourcePacks()
+  client.once('resource_pack_stack', acceptResourcePacks)
+  client.queue('client_cache_status', { enabled: false })
+  client.queue('request_chunk_radius', { chunk_radius: 4 })
+})
+
 client.on('command_output', packet => {
   commandOutputs += 1
   console.log(`COMMAND_OUTPUT ${json(packet)}`)
@@ -157,6 +178,18 @@ client.on('command_output', packet => {
 
 client.on('start_game', packet => {
   playerEntityId = packet.entity_id
+})
+
+client.on('set_entity_data', ({ runtime_entity_id: runtimeId, metadata }) => {
+  const fields = Object.fromEntries(metadata.map(entry => [entry.key, entry.value]))
+  if (fields.scale === Math.fround(0.01) && fields.boundingbox_width === 0 &&
+      fields.boundingbox_height === 0 && fields.always_show_nametag === 1 && fields.nametag) {
+    if (runtimeId === client.entityId) {
+      console.error('Exchange sent hologram metadata for the player')
+      failed = true
+    }
+    if (++hologramPackets === 1) console.log(`HOLOGRAM ${json({ runtimeId, metadata })}`)
+  }
 })
 
 client.on('text', packet => {
@@ -213,7 +246,11 @@ client.on('spawn', async () => {
   }
   ranAllCommands = true
   await sleep(commandDelay)
-  console.log(`SUMMARY ${json({ commands: commands.length, commandOutputs, textPackets, formPackets, ignoredProtocolErrors, failed })}`)
+  if (process.env.E2E_EXPECT_HOLOGRAM === '1' && !hologramPackets) {
+    console.error('No complete Exchange hologram metadata received')
+    failed = true
+  }
+  console.log(`SUMMARY ${json({ commands: commands.length, commandOutputs, textPackets, formPackets, hologramPackets, ignoredProtocolErrors, failed })}`)
   finish(failed ? 1 : 0)
 })
 
@@ -227,3 +264,5 @@ setTimeout(() => {
   console.error('TIMEOUT UMoney E2E did not complete')
   finish(1)
 }, Number(process.env.E2E_TIMEOUT_MS || 45000))
+
+client.connect()

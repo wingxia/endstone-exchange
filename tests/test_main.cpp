@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <array>
 #include <barrier>
-#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -438,70 +437,23 @@ void testInteractionGate() {
     require(gate.accept("player", start + 751ms), "clearing plugin state must release the gate");
 }
 
-std::uint64_t readVarUint(const std::string_view payload, std::size_t &offset) {
-    std::uint64_t value = 0;
-    unsigned shift = 0;
-    while (offset < payload.size() && shift < 64) {
-        const auto byte = static_cast<std::uint8_t>(payload[offset++]);
-        value |= static_cast<std::uint64_t>(byte & 0x7fU) << shift;
-        if ((byte & 0x80U) == 0) {
-            return value;
-        }
-        shift += 7;
-    }
-    throw std::runtime_error("invalid test varuint");
-}
-
-float readLittleFloat(const std::string_view payload, std::size_t &offset) {
-    if (payload.size() - offset < sizeof(std::uint32_t)) {
-        throw std::runtime_error("truncated test float");
-    }
-    std::uint32_t bits = 0;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        bits |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(payload[offset++])) << shift;
-    }
-    return std::bit_cast<float>(bits);
-}
-
-std::string readProtocolString(const std::string_view payload, std::size_t &offset) {
-    const auto size = readVarUint(payload, offset);
-    if (size > payload.size() - offset) {
-        throw std::runtime_error("truncated test string");
-    }
-    auto result = std::string(payload.substr(offset, static_cast<std::size_t>(size)));
-    offset += static_cast<std::size_t>(size);
-    return result;
-}
-
 void testHologramAppearancePacket() {
-    const auto payload = exchange::hologramAppearancePacket(300);
-    std::size_t offset = 0;
-    require(readVarUint(payload, offset) == 300, "hologram packet runtime id");
-    require(readVarUint(payload, offset) == 4, "hologram packet metadata count");
+    using namespace std::string_literals;
+    // SetActorData, protocol 2259. Each entry starts with key, variant and payload type.
+    const auto appearance =
+        "\x26\x03\x03\x0a\xd7\x23\x3c"  // scale 0.01f
+        "\x35\x03\x03\x00\x00\x00\x00"  // zero width
+        "\x36\x03\x03\x00\x00\x00\x00"  // zero height
+        "\x51\x00\x00\x01"              // always show name
+        "\x00\x00\x00"s;                // no properties, tick 0
+    require(exchange::SetActorDataPacketId == 39, "SetActorData packet id");
+    require(exchange::hologramAppearancePacket(300) == "\xac\x02\x04"s + appearance,
+            "protocol 2259 appearance without a name override");
 
-    require(readVarUint(payload, offset) == 38 && readVarUint(payload, offset) == 3,
-            "hologram packet scale metadata header");
-    require(readLittleFloat(payload, offset) == 0.01F, "hologram actor must be client-side tiny");
-    require(readVarUint(payload, offset) == 53 && readVarUint(payload, offset) == 3 &&
-                readLittleFloat(payload, offset) == 0.0F,
-            "hologram packet zero width");
-    require(readVarUint(payload, offset) == 54 && readVarUint(payload, offset) == 3 &&
-                readLittleFloat(payload, offset) == 0.0F,
-            "hologram packet zero height");
-    require(readVarUint(payload, offset) == 81 && readVarUint(payload, offset) == 0 &&
-                static_cast<std::uint8_t>(payload.at(offset++)) == 1,
-            "hologram packet always-visible nametag");
-    require(readVarUint(payload, offset) == 0 && readVarUint(payload, offset) == 0 &&
-                readVarUint(payload, offset) == 0 && offset == payload.size(),
-            "hologram packet empty properties and tick");
-
-    const auto localized_payload = exchange::hologramAppearancePacket(301, "§aBuying 10u x 5§r");
-    offset = 0;
-    require(readVarUint(localized_payload, offset) == 301 && readVarUint(localized_payload, offset) == 5,
-            "localized hologram packet metadata count");
-    require(readVarUint(localized_payload, offset) == 4 && readVarUint(localized_payload, offset) == 4 &&
-                readProtocolString(localized_payload, offset) == "§aBuying 10u x 5§r",
-            "localized hologram packet must override the name for one client");
+    const auto name = "§a交易"s;
+    require(exchange::hologramAppearancePacket(301, name) ==
+                "\xad\x02\x05\x04\x04\x04\x09"s + name + appearance,
+            "localized name tag uses the UTF-8 byte length and preserves subsequent metadata");
 }
 
 void testMarketDisplay() {

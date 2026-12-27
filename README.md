@@ -1,16 +1,17 @@
 # Endstone Exchange
 
-Endstone Exchange 是面向 Endstone 的 C++ 物品交易插件。当前正式版本为 **1.10.0**，支持世界交易点、命令方块背包一键出售、展示框一口价交易、交易所区域保护、完整 NBT 物品、MySQL 持久化和 UMoney 资金系统。
+Endstone Exchange 是面向 Endstone 的 C++ 物品交易插件，支持世界交易点、命令方块背包一键出售、展示框一口价交易、交易所区域保护、完整 NBT 物品、MySQL 持久化和 UMoney 资金系统。
 
-- 正式版本：[v1.10.0](https://github.com/wingxia/endstone-exchange/releases/tag/v1.10.0)
+- 当前版本为 [**v1.10.1**](https://github.com/wingxia/endstone-exchange/releases/tag/v1.10.1)，适配 [Endstone 0.11.18](https://github.com/EndstoneMC/endstone/releases/tag/v0.11.18)。
 - 构建状态：[main CI](https://github.com/wingxia/endstone-exchange/actions/workflows/ci.yml?query=branch%3Amain)
 
 ## 兼容性
 
 | 组件 | 版本 |
 | --- | --- |
-| Endstone | 0.11.7（NAS 回归运行时 0.11.8） |
-| BDS | 1.26.40 |
+| Endstone | 0.11.18（插件 API 0.11） |
+| BDS | 1.26.71（协议 2259） |
+| Python | 3.11 起，构建与运行时的主、次版本须一致 |
 | UMoney | 260602 |
 | Linux 编译器 | LLVM/Clang 20 + libc++ |
 | 数据库 | MySQL 8 / MariaDB，InnoDB |
@@ -109,24 +110,17 @@ recovery_interval_ticks = 100
 
 ## 安装
 
-1. 从 [v1.10.0 Release](https://github.com/wingxia/endstone-exchange/releases/tag/v1.10.0) 下载 `endstone_exchange-v1.10.0-linux-x86_64.so`。
-2. 校验发布文件：
-
-   ```bash
-   echo "3ad547502ca0a24c4a20a09a18ee4067d67de3f5aab514fe9eebebf6ad73329a  endstone_exchange-v1.10.0-linux-x86_64.so" | sha256sum --check
-   ```
-
-3. 使用 Endstone 0.11.7 运行 BDS 1.26.40。
-4. 安装 UMoney 260602 正式 wheel。
-5. 将发布文件复制到服务端 `plugins/endstone_exchange.so`。
-6. 启动一次服务端，生成 `plugins/exchange/config.toml`。
-7. 配置 MySQL，并按上方示例启用 UMoney。
-8. 将配置文件权限限制为服务账号可读，例如 `chmod 600 plugins/exchange/config.toml`。
-9. 重启服务端并执行 `exchange status`，确认 Exchange `1.10.0`、UMoney `260602` 和数据库均可用。
+1. 在服务端 Python 环境中安装 `endstone==0.11.18`，使用配套的 BDS 1.26.71。使用 UMoney 时安装 UMoney 260602 wheel。
+2. Linux x86_64、Python 3.11 用户可直接下载 [插件 .so](https://github.com/wingxia/endstone-exchange/releases/download/v1.10.1/endstone_exchange-v1.10.1-linux-x86_64.so) 或 [完整安装包](https://github.com/wingxia/endstone-exchange/releases/download/v1.10.1/endstone-exchange-v1.10.1-linux-x86_64.tar.gz)，并用 [SHA256SUMS](https://github.com/wingxia/endstone-exchange/releases/download/v1.10.1/SHA256SUMS) 校验。其他 Python 版本请按下方步骤构建。停服后将插件复制到服务端 `plugins/endstone_exchange.so`，确保目录里只有一份 Exchange 插件。
+3. 首次安装时启动一次服务端生成 `plugins/exchange/config.toml`，配置 MySQL 并按需启用 UMoney。由 1.10.0 升级可保留原配置和数据库。
+4. 将配置文件权限限制为服务账号可读，例如 `chmod 600 plugins/exchange/config.toml`。
+5. 重启服务端并执行 `exchange status`，确认 Exchange `1.10.1`、数据库和配置的经济系统均可用。
 
 完整配置模板位于 [config/config.example.toml](config/config.example.toml)。
 
 ## 构建与测试
+
+在 Endstone 所用的 Python 环境中运行以下命令，并安装对应版本的 Python 开发库。插件直接链接 `libpython`。例如，使用 Python 3.11 编译的插件应由 Python 3.11 运行。`--fresh` 会清除旧构建目录中缓存的 SDK 版本。
 
 ```bash
 wget https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
@@ -134,7 +128,9 @@ chmod +x /tmp/llvm.sh
 sudo /tmp/llvm.sh 20
 sudo apt-get install cmake ninja-build pkg-config libc++-20-dev libc++abi-20-dev libmariadb-dev python3-dev
 
-cmake -S . -B build -G Ninja \
+cmake --fresh -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DPython_EXECUTABLE="$(command -v python3)" \
   -DCMAKE_CXX_COMPILER=clang++-20 \
   -DEXCHANGE_BUILD_TESTS=ON \
   -DEXCHANGE_BUILD_E2E_DRIVER=OFF
@@ -151,7 +147,15 @@ ctest --test-dir build --output-on-failure
 
 测试会清理测试库中以 `exchange_` 开头的表，测试配置不能指向生产数据库。
 
-## v1.10.0 验证结果
+## 1.10.1 验证结果
+
+- 在隔离的 Linux x86_64 环境中使用 Clang 20、Python 3.11 和 Endstone 0.11.18 完成 Release 构建，CTest 和 MariaDB 10.11 集成测试通过。
+- 在 BDS 1.26.71 和 UMoney 260602 上用两个 Bedrock 测试客户端验证限价买入、命令方块一键出售、自动结算和重连领取。买家以每件 5u 买到 2 个钻石块，卖家收到 10u，余下 3 个按每件 1u 挂单，7 根羽毛保留。
+- 展示框内的自定义命名绿宝石以 3u 成交。付款后、掉落前停服，移除测试驱动并重启，买家领取到 1 个绿宝石，未重复扣款。客户端成功解码英文悬浮文字、缩放比例和碰撞箱数据。
+
+测试工具和用法见 [隔离服测试说明](tests/e2e/README.md)。
+
+## v1.10.0 历史验证结果
 
 - LLVM/Clang 20 Clean Release 构建通过，确认 `EXCHANGE_BUILD_E2E_DRIVER=OFF`，CTest 全部通过。
 - 2026-08-27 在隔离的 NAS UDP 19141、全新地图 `ExchangeTestFreshV1100`、独立数据库、BDS 1.26.40 与 Endstone 0.11.8 运行时完成真实 Bedrock 假人回归；生产服进程未参与测试。
@@ -159,13 +163,6 @@ ctest --test-dir build --output-on-failure
 - 限价买卖、直接买卖、部分成交、价格优先、取消返还、退款、离线领取、重连、共享订单簿、市场关闭/重开、非 OP 权限拒绝和保护范围内外交互均通过。
 - 持久化核对确认买单已成交、卖单剩余 3 件且价格为 `1u`、成交为 2 件 × `5u`，资金账本差异与暂存、领取、转账恢复队列均为 0；最终卸载全部临时 E2E 驱动并以正式产物重启，恢复全新地图上的 1 个活跃交易点，数据库正常，未完成/待核对直接转账为 0。
 - 展示框一口价路径继续由 CTest 与 v1.9.0 的完整 NAS 发布回归覆盖；本版本未修改展示框状态机。
-
-正式发布：[Endstone Exchange v1.10.0](https://github.com/wingxia/endstone-exchange/releases/tag/v1.10.0)
-
-| 文件 | SHA-256 |
-| --- | --- |
-| `endstone-exchange-v1.10.0-linux-x86_64.tar.gz` | `3f89af9ad525adc5df1bafbb35c481eeb220fa4630922f820e949dc674bbcb70` |
-| `endstone_exchange-v1.10.0-linux-x86_64.so` | `3ad547502ca0a24c4a20a09a18ee4067d67de3f5aab514fe9eebebf6ad73329a` |
 
 ## 许可证
 

@@ -45,6 +45,12 @@ constexpr std::string_view FrameSaleDropTagPrefix = "exchange_frame_sale_";
 constexpr std::string_view PriceStickName = "price";
 constexpr int FrameCaptureMaxAttempts = 3;
 
+// Since Endstone 0.11.13, Level::getActors() also includes online players.
+// A scoreboard tag on a player must never make them a market target or a label.
+bool isMarketActorCandidate(const endstone::Actor *actor) {
+    return actor != nullptr && actor->isValid() && actor->asPlayer() == nullptr;
+}
+
 bool isItemFrameBlock(const std::string_view block_type) {
     return block_type == "minecraft:frame" || block_type == "minecraft:glow_frame" ||
            block_type == "minecraft:item_frame" || block_type == "minecraft:glow_item_frame";
@@ -700,6 +706,9 @@ void ExchangePlugin::onPlayerInteractActor(endstone::PlayerInteractActorEvent &e
         player.sendErrorMessage("{}", messageText(languageFor(player), Message::RecoveryCannotUse));
         return;
     }
+    if (actor.asPlayer() != nullptr) {
+        return;
+    }
     const bool exchanger = isExchanger(held);
     const auto market_id = marketIdForActor(actor);
     if (!exchanger && !market_id) {
@@ -770,7 +779,7 @@ void ExchangePlugin::onBlockExplode(endstone::BlockExplodeEvent &event) {
 }
 
 void ExchangePlugin::onActorDamage(endstone::ActorDamageEvent &event) {
-    if (!ready_) {
+    if (!ready_ || event.getActor().asPlayer() != nullptr) {
         return;
     }
     for (const auto &tag : event.getActor().getScoreboardTags()) {
@@ -789,7 +798,7 @@ void ExchangePlugin::onActorDamage(endstone::ActorDamageEvent &event) {
 }
 
 void ExchangePlugin::onActorRemove(endstone::ActorRemoveEvent &event) {
-    if (!ready_) {
+    if (!ready_ || event.getActor().asPlayer() != nullptr) {
         return;
     }
     auto &actor = event.getActor();
@@ -976,6 +985,10 @@ std::optional<Id> ExchangePlugin::marketIdForActor(const endstone::Actor &actor)
 
 std::optional<ItemPrototype> ExchangePlugin::prototypeForBlock(endstone::Block &block) {
     const auto block_type = block.getType();
+    // Endstone can resolve an ItemType for air, but it cannot be delivered.
+    if (block_type == "minecraft:air") {
+        return std::nullopt;
+    }
     std::vector<std::string> candidates{block_type};
     if (block_type == "minecraft:frame") {
         candidates.push_back("minecraft:item_frame");
@@ -1958,9 +1971,8 @@ void ExchangePlugin::unindexMarket(const Id market_id) {
 void ExchangePlugin::restoreMarkets() {
     markets_.clear();
     target_index_.clear();
-    hologram_ids_.clear();
+    removeAllHolograms();
     hologram_books_.clear();
-    hologram_anchors_.clear();
     loaded_chunks_.clear();
     hologram_spawn_ready_chunks_.clear();
     pending_hologram_recreates_.clear();
@@ -1975,17 +1987,6 @@ void ExchangePlugin::restoreMarkets() {
                 if (chunk != nullptr) {
                     loaded_chunks_.insert(chunkKey(dimension->getName(), chunk->getX(), chunk->getZ()));
                     queueLoadedChunkReconcile(dimension->getName(), chunk->getX(), chunk->getZ());
-                }
-            }
-        }
-        for (auto *actor : level->getActors()) {
-            if (actor == nullptr) {
-                continue;
-            }
-            for (const auto &tag : actor->getScoreboardTags()) {
-                if (tag.starts_with(HologramTagPrefix)) {
-                    actor->remove();
-                    break;
                 }
             }
         }
@@ -2934,7 +2935,7 @@ void ExchangePlugin::refreshHologram(const Market &market, const OrderBook &book
     std::vector<endstone::Actor *> matches;
     if (const auto *level = getServer().getLevel(); level != nullptr) {
         for (auto *actor : level->getActors()) {
-            if (actor != nullptr && actor->isValid() && hasTag(*actor, tag)) {
+            if (isMarketActorCandidate(actor) && hasTag(*actor, tag)) {
                 matches.push_back(actor);
                 if (remembered != hologram_ids_.end() && actor->getId() == remembered->second) {
                     hologram = actor;
@@ -3152,7 +3153,7 @@ void ExchangePlugin::reconcileLoadedChunk(const std::string_view dimension_name,
                                           const int chunk_z) {
     if (const auto *level = getServer().getLevel(); level != nullptr) {
         for (auto *actor : level->getActors()) {
-            if (actor == nullptr || !actor->isValid() ||
+            if (!isMarketActorCandidate(actor) ||
                 lower(actor->getDimension().getName()) != lower(std::string(dimension_name))) {
                 continue;
             }
@@ -3201,7 +3202,7 @@ void ExchangePlugin::removeHologram(const Id market_id) {
         return;
     }
     for (auto *actor : level->getActors()) {
-        if (actor != nullptr && actor->isValid() &&
+        if (isMarketActorCandidate(actor) &&
             (hasTag(*actor, tag) || (remembered && actor->getId() == *remembered))) {
             actor->remove();
         }
@@ -3211,7 +3212,7 @@ void ExchangePlugin::removeHologram(const Id market_id) {
 void ExchangePlugin::removeAllHolograms() {
     if (const auto *level = getServer().getLevel(); level != nullptr) {
         for (auto *actor : level->getActors()) {
-            if (actor == nullptr || !actor->isValid()) {
+            if (!isMarketActorCandidate(actor)) {
                 continue;
             }
             for (const auto &tag : actor->getScoreboardTags()) {
@@ -3232,7 +3233,7 @@ endstone::Actor *ExchangePlugin::findActorById(const std::int64_t actor_id) cons
         return nullptr;
     }
     for (auto *actor : level->getActors()) {
-        if (actor != nullptr && actor->getId() == actor_id && actor->isValid()) {
+        if (isMarketActorCandidate(actor) && actor->getId() == actor_id) {
             return actor;
         }
     }
@@ -3245,7 +3246,7 @@ endstone::Actor *ExchangePlugin::findActorByTag(const std::string_view tag) cons
         return nullptr;
     }
     for (auto *actor : level->getActors()) {
-        if (actor != nullptr && actor->isValid() && hasTag(*actor, tag)) {
+        if (isMarketActorCandidate(actor) && hasTag(*actor, tag)) {
             return actor;
         }
     }

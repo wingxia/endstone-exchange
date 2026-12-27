@@ -111,9 +111,11 @@ class ExchangeEventE2EPlugin : public endstone::Plugin {
         const auto action = action_name == "left"
                                 ? endstone::PlayerInteractEvent::Action::LeftClickBlock
                                 : endstone::PlayerInteractEvent::Action::RightClickBlock;
-        endstone::PlayerInteractEvent event(
-            *player, action, std::move(item),
-            block.get(), endstone::BlockFace::North, endstone::Vector{0.5F, 0.5F, 0.5F});
+        const auto position = action == endstone::PlayerInteractEvent::Action::LeftClickBlock
+                                  ? std::nullopt
+                                  : std::optional{endstone::Vector{0.5F, 0.5F, 0.5F}};
+        endstone::PlayerInteractEvent event(*player, action, std::move(item), block.get(),
+                                            endstone::BlockFace::North, position);
         getServer().getPluginManager().callEvent(event);
         sender.sendMessage(
             "{}", std::format("E2E_EVENT player={} action={} block={},{},{} cancelled={}",
